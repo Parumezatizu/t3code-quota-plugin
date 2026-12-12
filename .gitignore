@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+snapshot.json
+t3-quota-snapshot.json
+backups/
+.client-disabled
+.env
+.DS_Store
