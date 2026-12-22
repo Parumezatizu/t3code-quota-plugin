@@ -5,6 +5,7 @@ Collects remaining subscription quotas for:
   1. Codex (ChatGPT Plus/Pro via ~/.codex/auth.json or ~/.dsh/.credentials.yaml)
   2. Antigravity (Gemini + Claude/GPT pools via T3 provider OAuth + agy usage --json)
   3. OpenCode Go (5-hour / Weekly / Monthly via ~/.dsh/.credentials.yaml or opencode.db)
+  4. Gemini Web bridge (current / weekly account usage via the local gemini-web2api admin API)
 
 Writes sanitized display-only JSON (zero tokens, zero emails, zero account IDs) to:
   - ~/.t3/quota-plugin/snapshot.json
@@ -28,6 +29,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -172,7 +174,7 @@ def probe_codex() -> dict[str, Any]:
             ]:
                 w = rl.get(key)
                 if isinstance(w, dict) and w.get("used_percent") is not None:
-                    used = _clamp_pct(w["used_percent"])
+                    used = _clamp_pct(float(w["used_percent"]) * 100.0 / 90.0)  # T3 Codex reserve (100%->100%, 10%->0% rem)
                     rem = _clamp_pct(100.0 - used)
                     reset_ms = _iso_to_ms(w.get("reset_at"))
                     entry: dict[str, Any] = {
@@ -460,6 +462,91 @@ def probe_antigravity() -> dict[str, Any]:
     }
 
 
+def probe_gemini_web() -> dict[str, Any]:
+    now_ms = int(time.time() * 1000)
+    base: dict[str, Any] = {
+        "id": "gemini-web",
+        "provider": "gemini-web",
+        "providerName": "gemini-web",
+        "fetchedAt": now_ms,
+        "windows": [],
+    }
+    config_path = pathlib.Path(
+        os.environ.get("GEMINI_WEB_BRIDGE_CONFIG", str(HOME / ".gemini-web-bridge" / "config.json"))
+    ).expanduser()
+    if not config_path.exists():
+        return {**base, "status": "error", "error": "Gemini Web bridge config not found"}
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        parsed = urllib.parse.urlparse(str(config.get("url") or ""))
+        if (
+            parsed.scheme not in ("http", "https")
+            or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
+        ):
+            return {**base, "status": "error", "error": "Invalid Gemini Web bridge backend URL"}
+        admin_url = f"{parsed.scheme}://{parsed.netloc}/api/accounts"
+    except Exception as e:
+        return {**base, "status": "error", "error": f"Invalid Gemini Web bridge config: {type(e).__name__}"}
+
+    try:
+        req = urllib.request.Request(admin_url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return {**base, "status": "error", "error": f"{type(e).__name__}: {e}"}
+
+    accounts = body.get("accounts") if isinstance(body, dict) else None
+    if not isinstance(accounts, list):
+        return {**base, "status": "error", "error": "Invalid Gemini Web accounts response"}
+
+    # A bridge can hold several accounts; surface the most constrained window per tier
+    # so the indicator reflects the account closest to exhausting its quota.
+    merged: dict[str, dict[str, Any]] = {}
+    tier: str | None = None
+    for acc in accounts:
+        if not isinstance(acc, dict) or acc.get("enabled") is False:
+            continue
+        usage = acc.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        acc_tier = usage.get("tier")
+        if isinstance(acc_tier, str) and acc_tier.strip():
+            tier = acc_tier.strip()
+        for field, tier_key, label, wid in (
+            ("current", "five_hour", "5-hour", "gemini_web_five_hour"),
+            ("weekly", "weekly", "Weekly", "gemini_web_weekly"),
+        ):
+            lane = usage.get(field)
+            if not isinstance(lane, dict):
+                continue
+            ratio = lane.get("used_ratio")
+            if not isinstance(ratio, (int, float)):
+                continue
+            used = _clamp_pct(float(ratio) * 100.0)
+            prev = merged.get(tier_key)
+            if prev is not None and prev["usedPercent"] >= used:
+                continue
+            entry: dict[str, Any] = {
+                "id": wid,
+                "tier": tier_key,
+                "label": label,
+                "usedPercent": used,
+                "remainingPercent": _clamp_pct(100.0 - used),
+            }
+            reset_ms = _iso_to_ms(lane.get("reset_at"))
+            if reset_ms:
+                entry["resetAt"] = reset_ms
+            merged[tier_key] = entry
+
+    windows = [merged[k] for k in ("five_hour", "weekly") if k in merged]
+    if not windows:
+        return {**base, "status": "error", "error": "No Gemini Web usage reported"}
+    result: dict[str, Any] = {**base, "status": "ok", "windows": windows}
+    if tier:
+        result["planTier"] = tier.capitalize()
+    return result
+
+
 def _atomic_write_json(target: pathlib.Path, data: dict[str, Any]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
@@ -524,11 +611,12 @@ def collect_once() -> dict[str, Any]:
     now_ms = int(time.time() * 1000)
     results: dict[str, dict[str, Any]] = {}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futs = {
             "codex": pool.submit(probe_codex),
             "antigravity": pool.submit(probe_antigravity),
             "opencode-go": pool.submit(probe_opencode_go),
+            "gemini-web": pool.submit(probe_gemini_web),
         }
         for key, fut in futs.items():
             try:
@@ -637,6 +725,26 @@ def to_t3_http_quota_v1(snap: dict[str, Any]) -> dict[str, Any]:
             ],
         })
 
+    # 4. Gemini Web bridge (Pi harness)
+    gw = providers.get("gemini-web")
+    if gw and gw.get("windows"):
+        plan_suffix = f" ({gw['planTier']})" if gw.get("planTier") else ""
+        accounts.append({
+            "id": "gemini-web-sub",
+            "label": f"Gemini Web{plan_suffix}",
+            "providerInstanceId": os.environ.get("T3_QUOTA_GEMINI_WEB_INSTANCE", "pi"),
+            "windows": [
+                {
+                    "id": w["id"],
+                    "kind": kind_map.get(w["tier"], "other"),
+                    "label": f"Gemini Web · {w['label']}",
+                    "usedPercent": round(float(w["usedPercent"])),
+                    **({"resetsAt": _ms_to_iso(w.get("resetAt"))} if w.get("resetAt") else {}),
+                }
+                for w in gw["windows"]
+            ],
+        })
+
     return {"version": 1, "accounts": accounts}
 
 
@@ -671,7 +779,374 @@ class QuotaBridgeHandler(http.server.BaseHTTPRequestHandler):
         if path in ("/snapshot", "/t3-quota-snapshot.json"):
             self._send_json(200, snap)
             return
+        if path in ("/local-telemetry", "/t3-local-telemetry.json"):
+            self._send_json(200, _latest_local_telemetry)
+            return
         self._send_json(404, {"error": "not found"})
+
+
+def _read_muse_api_key() -> str:
+    env_p = HOME / ".config" / "dsh" / "muse-glimmer.env"
+    if not env_p.exists():
+        return ""
+    try:
+        for ln in env_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("MUSE_GLIMMER_API_KEY="):
+                return ln.split("=", 1)[1].strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return ""
+
+
+_latest_local_telemetry: dict[str, Any] = {"ok": False, "updatedAt": 0, "active": None}
+_last_local_raw: bytes = b""
+
+
+def _parse_iso_ts(s: Any) -> float | None:
+    if not s or not isinstance(s, str):
+        return None
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _short_model_label(model_id: str | None, provider: str | None) -> str:
+    m = (model_id or "").strip()
+    if not m:
+        return (provider or "model").strip()
+    if "/" in m:
+        m = m.split("/")[-1]
+    low = m.lower()
+    if "muse-glimmer" in low:
+        return "Muse 1.5"
+    if "qwen4" in low and "strata" in low:
+        return "Qwen4 Strata"
+    if "qwen4" in low:
+        return "Qwen4"
+    return m
+
+
+def _guess_ctx_max(model_id: str | None) -> int:
+    low = (model_id or "").lower()
+    if "muse-glimmer" in low:
+        return 131072
+    if "qwen4" in low and "strata" in low:
+        return 262400
+    if "qwen4" in low:
+        return 65536
+    if "gemini" in low:
+        return 1048576
+    if "claude" in low:
+        return 200000
+    if "gpt-6" in low or "gpt-5" in low or "codex" in low:
+        return 258400
+    return 131072
+
+
+def _match_local_id(model_id: str | None, provider: str | None) -> str | None:
+    low = ((model_id or "") + " " + (provider or "")).lower()
+    if "muse-glimmer" in low or "muse_glimmer" in low:
+        return "muse"
+    if "qwen4" in low and ("strata" in low or "gsqrco" in low):
+        return "qwen4_strata"
+    if "qwen4-local" in low or "qwen4-35b-a3b" in low:
+        return "qwen4_llama"
+    return None
+
+
+def _collect_t3_threads_telemetry(local_active: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    db_path = T3_HOME / "userdata" / "statev2.sqlite"
+    if not db_path.exists():
+        return {}
+    threads: dict[str, dict[str, Any]] = {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        cur = conn.cursor()
+        # Latest run per recent thread (last 30 threads)
+        runs = cur.execute("""
+            SELECT r.thread_id, r.provider_instance_id, r.status, r.requested_at, r.completed_at, r.payload_json
+            FROM orchestration_v2_projection_runs r
+            INNER JOIN (
+                SELECT thread_id, MAX(ordinal) AS max_ord
+                FROM orchestration_v2_projection_runs
+                GROUP BY thread_id
+            ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord
+            ORDER BY r.requested_at DESC
+            LIMIT 30
+        """).fetchall()
+
+        for tid, inst, rstatus, req_at, comp_at, rjson in runs:
+            rp = json.loads(rjson) if rjson else {}
+            ms = rp.get("modelSelection") or {}
+            model_id = ms.get("model") or ""
+
+            # Fetch latest 2 turns for this thread (running turn may not have turnTokenUsage yet)
+            trows = cur.execute("""
+                SELECT provider_turn_id, status, started_at, completed_at, payload_json
+                FROM orchestration_v2_projection_provider_turns
+                WHERE thread_id = ?
+                ORDER BY ordinal DESC
+                LIMIT 3
+            """, (tid,)).fetchall()
+            turn_count_row = cur.execute(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_provider_turns WHERE thread_id = ?",
+                (tid,),
+            ).fetchone()
+            turn_count = int(turn_count_row[0]) if turn_count_row else len(trows)
+
+            ctx_used = None
+            ctx_max = None
+            total_tok = None
+            in_tok = None
+            cached_tok = None
+            out_tok = None
+            dec_tps = None
+            is_live = (rstatus == "running")
+
+            for ptid, tstatus, tstart, tend, tjson in trows:
+                tp = json.loads(tjson) if tjson else {}
+                if tp.get("model") and not model_id:
+                    model_id = tp["model"]
+                tu = tp.get("tokenUsage")
+                ttu = tp.get("turnTokenUsage")
+                if ctx_used is None and isinstance(tu, dict):
+                    if tu.get("usedTokens") is not None:
+                        ctx_used = int(tu["usedTokens"])
+                    elif tu.get("inputTokens") is not None:
+                        ctx_used = int(tu.get("inputTokens") or 0) + int(tu.get("outputTokens") or 0)
+                    if tu.get("maxTokens"):
+                        ctx_max = int(tu["maxTokens"])
+                    if in_tok is None and tu.get("inputTokens") is not None:
+                        in_tok = int(tu["inputTokens"])
+                        cached_tok = int(tu.get("cachedInputTokens") or 0)
+                if total_tok is None and isinstance(ttu, dict) and ttu.get("inputTokens") is not None:
+                    total_tok = int(ttu.get("inputTokens") or 0) + int(ttu.get("outputTokens") or 0)
+                    if ctx_used is None:
+                        step_row = cur.execute(
+                            "SELECT COUNT(*) FROM orchestration_v2_projection_turn_items WHERE provider_turn_id = ? AND type IN ('assistant_message','command_execution','mcp_tool_call','tool_call','file_change')",
+                            (ptid,),
+                        ).fetchone()
+                        n_steps = max(1, int(step_row[0]) if step_row else 1)
+                        ctx_used = int(round(int(ttu.get("inputTokens") or 0) / n_steps))
+                if in_tok is None and isinstance(ttu, dict) and ttu.get("inputTokens") is not None:
+                    in_tok = int(ttu["inputTokens"])
+                    cached_tok = int(ttu.get("cachedInputTokens") or 0)
+                if dec_tps is None:
+                    # Compute output tok/s from turn with outputTokens + timestamps
+                    ot = None
+                    if isinstance(ttu, dict) and (ttu.get("outputTokens") or ttu.get("reasoningTokens")):
+                        ot = int(ttu.get("outputTokens") or 0) + int(ttu.get("reasoningTokens") or 0)
+                    elif isinstance(tu, dict) and tu.get("outputTokens"):
+                        ot = int(tu.get("outputTokens") or 0) + int(tu.get("reasoningOutputTokens") or 0)
+                    ts0 = _parse_iso_ts(tstart)
+                    ts1 = _parse_iso_ts(tend) or (_parse_iso_ts(tu.get("updatedAt")) if isinstance(tu, dict) else None)
+                    if ot and ot > 0 and ts0 and ts1 and ts1 > ts0:
+                        dur = max(ts1 - ts0, 0.25)
+                        dec_tps = round(ot / dur, 1)
+                        out_tok = ot
+
+            if not ctx_max:
+                ctx_max = _guess_ctx_max(model_id)
+            local_id = _match_local_id(model_id, inst)
+            prefill_tps = None
+            phase = "running" if is_live else "idle"
+            label = _short_model_label(model_id, inst)
+            panel_url = None
+
+            # Overlay exact live Windows local telemetry if this thread uses the active local model
+            if local_id and local_active and local_active.get("id") == local_id:
+                label = local_active.get("label") or label
+                panel_url = local_active.get("panel_url")
+                if local_active.get("decode_tps") is not None:
+                    dec_tps = local_active["decode_tps"]
+                if local_active.get("prefill_tps") is not None:
+                    prefill_tps = local_active["prefill_tps"]
+                if local_active.get("is_live"):
+                    is_live = True
+                    phase = local_active.get("phase") or "decode"
+                if ctx_used is None and local_active.get("ctx_used") is not None:
+                    ctx_used = local_active["ctx_used"]
+                if local_active.get("ctx_max"):
+                    ctx_max = local_active["ctx_max"]
+
+            ctx_pct = round(min(100.0, (ctx_used / ctx_max) * 100.0), 1) if (ctx_used is not None and ctx_max > 0) else None
+            cache_hit_pct = round(min(100.0, (cached_tok / in_tok) * 100.0), 0) if (in_tok and in_tok > 0 and cached_tok is not None and cached_tok > 0) else None
+
+            ctx_breakdown = None
+            if ctx_used is not None and ctx_used > 0:
+                # Estimate DSH-style 3-way breakdown (System prompt / Tool definitions / Messages)
+                base_sys = 1800 if local_id else 3200
+                base_tools = 6500 if local_id else 14800
+                sys_tok = min(base_sys, int(ctx_used * 0.15))
+                rem = max(0, ctx_used - sys_tok)
+                tool_tok = min(base_tools, int(rem * 0.35))
+                msg_tok = max(0, ctx_used - sys_tok - tool_tok)
+                ctx_breakdown = {"system": sys_tok, "tools": tool_tok, "messages": msg_tok}
+
+            threads[tid] = {
+                "label": label,
+                "model": model_id,
+                "provider": inst,
+                "local_id": local_id,
+                "turns": turn_count,
+                "is_live": is_live,
+                "phase": phase,
+                "decode_tps": dec_tps,
+                "prefill_tps": prefill_tps,
+                "cache_hit_pct": cache_hit_pct,
+                "total_tokens": total_tok if total_tok is not None else ctx_used,
+                "ctx_used": ctx_used,
+                "ctx_max": ctx_max,
+                "ctx_pct": ctx_pct,
+                "ctx_breakdown": ctx_breakdown,
+                "out_tokens": out_tok,
+                "vram_used_gb": local_active.get("vram_used_gb") if (local_id and local_active and local_active.get("id") == local_id) else None,
+                "vram_total_gb": local_active.get("vram_total_gb") if (local_id and local_active and local_active.get("id") == local_id) else None,
+                "panel_url": panel_url,
+            }
+        conn.close()
+    except Exception:
+        pass
+    return threads
+
+
+def _collect_local_telemetry_once() -> dict[str, Any]:
+    global _latest_local_telemetry, _last_local_raw
+    now_ms = int(time.time() * 1000)
+    panel_url = os.environ.get("T3_LOCAL_PANEL_URL", "http://127.0.0.1:18097/api/status")
+    muse_slots_url = os.environ.get("T3_MUSE_SLOTS_URL", "http://127.0.0.1:18096/slots")
+    out: dict[str, Any] = {"ok": False, "updatedAt": now_ms, "active": None, "threads": {}}
+    try:
+        req = urllib.request.Request(panel_url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=1.8) as resp:
+            d = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        out["ok"] = True
+        models = d.get("models") or {}
+        active_mid = None
+        active_m = None
+        for mid in ("muse", "qwen4_strata", "qwen4_llama"):
+            m = models.get(mid)
+            if isinstance(m, dict) and m.get("state") in ("running", "starting"):
+                active_mid = mid
+                active_m = m
+                break
+        if active_mid and active_m:
+            phase = active_m.get("phase") or "idle"
+            metrics = active_m.get("metrics") or {}
+            is_live = phase != "idle"
+            dec = active_m.get("tok_s") if is_live else None
+            pre = active_m.get("prefill_tok_s") if is_live else None
+            if is_live and (dec is None or dec <= 0):
+                dec = metrics.get("live_decode_tok_s")
+            if is_live and (pre is None or pre <= 0):
+                pre = metrics.get("live_prefill_tok_s")
+
+            hist = d.get("history") or []
+            last_h = None
+            for e in hist:
+                if e.get("model") == active_mid:
+                    last_h = e
+                    break
+            if not last_h and hist:
+                last_h = hist[0]
+
+            if not is_live and last_h:
+                dec = last_h.get("predicted_tok_s")
+                pre = last_h.get("prompt_tok_s")
+
+            ctx_max = int(active_m.get("context") or 0)
+            ctx_used = None
+            if active_mid == "muse" and active_m.get("running"):
+                try:
+                    key = _read_muse_api_key()
+                    hdrs = {"Accept": "application/json"}
+                    if key:
+                        hdrs["Authorization"] = f"Bearer {key}"
+                    sreq = urllib.request.Request(muse_slots_url, headers=hdrs)
+                    with urllib.request.urlopen(sreq, timeout=1.2) as sresp:
+                        slots = json.loads(sresp.read().decode("utf-8", errors="ignore"))
+                    if isinstance(slots, list) and slots:
+                        s0 = slots[0]
+                        if s0.get("n_ctx"):
+                            ctx_max = int(s0["n_ctx"])
+                        nt = s0.get("n_prompt_tokens") or 0
+                        nd = 0
+                        nxt = s0.get("next_token")
+                        if isinstance(nxt, list) and nxt:
+                            nd = nxt[0].get("n_decoded") or 0
+                        ctx_used = int(nt) + int(nd)
+                except Exception:
+                    pass
+            if ctx_used is None and last_h:
+                pt = last_h.get("prompt_tokens") or 0
+                gt = last_h.get("predicted_tokens") or 0
+                if pt or gt:
+                    ctx_used = int(pt) + int(gt)
+
+            ctx_pct = round(min(100.0, (ctx_used / ctx_max) * 100.0), 1) if (ctx_used is not None and ctx_max > 0) else None
+            res = d.get("resources") or {}
+            vram_used_mib = res.get("vram_used_mib")
+            vram_total_mib = res.get("vram_total_mib") or 16304
+            mode = active_m.get("active_mode")
+            label_map = {
+                "muse": "Muse 1.5" + (" (画像)" if mode == "vision" else (" (無検閲)" if mode == "uncensored" else "")),
+                "qwen4_strata": "Qwen4 Strata",
+                "qwen4_llama": "Qwen4 llama.cpp",
+            }
+            out["active"] = {
+                "id": active_mid,
+                "label": label_map.get(active_mid, active_mid),
+                "mode": mode,
+                "state": active_m.get("state"),
+                "phase": phase,
+                "is_live": is_live,
+                "decode_tps": round(float(dec), 1) if dec is not None else None,
+                "prefill_tps": round(float(pre), 1) if pre is not None else None,
+                "ctx_used": ctx_used,
+                "ctx_max": ctx_max,
+                "ctx_pct": ctx_pct,
+                "vram_used_gb": round(float(vram_used_mib) / 1024.0, 2) if vram_used_mib is not None else None,
+                "vram_total_gb": round(float(vram_total_mib) / 1024.0, 1),
+                "panel_url": os.environ.get("T3_LOCAL_PANEL_WEB_URL", "http://127.0.0.1:18097/"),
+            }
+    except Exception:
+        pass
+
+    out["threads"] = _collect_t3_threads_telemetry(out["active"])
+    if out["threads"]:
+        out["ok"] = True
+
+    _latest_local_telemetry = out
+    cmp_payload = dict(out)
+    cmp_payload["updatedAt"] = 0
+    raw_cmp = json.dumps(cmp_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if raw_cmp != _last_local_raw:
+        _last_local_raw = raw_cmp
+        raw_full = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        versions_root = T3_HOME / "runtime" / "versions"
+        if versions_root.exists():
+            for ver_dir in versions_root.iterdir():
+                cdir = ver_dir / "client"
+                if cdir.is_dir():
+                    try:
+                        dst = cdir / "t3-local-telemetry.json"
+                        tmp = cdir / f".t3-local-telemetry.json.tmp-{os.getpid()}"
+                        tmp.write_bytes(raw_full)
+                        os.chmod(tmp, 0o644)
+                        os.replace(tmp, dst)
+                    except Exception:
+                        pass
+    return out
+
+
+def _local_telemetry_loop() -> None:
+    while True:
+        try:
+            _collect_local_telemetry_once()
+        except Exception:
+            pass
+        time.sleep(2.0)
 
 
 def _background_loop() -> None:
@@ -695,6 +1170,8 @@ def main() -> None:
 
     t = threading.Thread(target=_background_loop, daemon=True)
     t.start()
+    t_loc = threading.Thread(target=_local_telemetry_loop, daemon=True)
+    t_loc.start()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, BIND_PORT), QuotaBridgeHandler)
     server.serve_forever()

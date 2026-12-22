@@ -4,14 +4,16 @@
  *  - 28x28 remaining-share ring anchored directly left of the composer model chip
  *  - Zero mutation inside React #root children (body-portaled fixed ring + CSS margin reservation)
  *  - Viewport-clamped body-portaled card matching DSH mobile/desktop visual spec
- *  - Auto-follows active model selection (opencode-go / codex / antigravity Gemini vs Claude&GPT)
- *  - Instant provider pill switcher (opencode-go / codex / antigravity / all) inside the popup
+ *  - Auto-follows active model selection (opencode-go / codex / antigravity Gemini vs Claude&GPT / gemini-web)
+ *  - Instant provider pill switcher (opencode-go / codex / antigravity / gemini-web / all) inside the popup
  */
 (() => {
   if (window.__T3_DSH_QUOTA_MOUNTED__) return;
   window.__T3_DSH_QUOTA_MOUNTED__ = true;
 
   const SNAPSHOT_URL = "/t3-quota-snapshot.json";
+  const LOCAL_TELEM_URL = "/t3-local-telemetry.json";
+  const LOCAL_POLL_MS = 2_500;
   const POLL_MS = 45_000;
   const REMAIN_YELLOW = 60;
   const REMAIN_RED = 20;
@@ -20,12 +22,12 @@
   const RING_CAP_REACH = 2;
   const VIEWPORT_MARGIN = 14;
   const GAP = 8;
-  const PROVIDER_ORDER = ["opencode-go", "codex", "antigravity"];
+  const PROVIDER_ORDER = ["opencode-go", "codex", "antigravity", "gemini-web"];
   const STORAGE_KEY_TAB = "t3code:dsh-quota:tab";
 
   let snapshot = null;
   let isOpen = false;
-  let manualTab = null; // null = follow active composer model; or opencode-go | codex | antigravity | all
+  let manualTab = null; // null = follow active composer model; or opencode-go | codex | antigravity | gemini-web | all
   let currentAnchor = null;
   let detectedRoute = { provider: "opencode-go", subPool: null };
   let lastAutoKey = "";
@@ -88,6 +90,192 @@
     .t3dq-trigger[aria-expanded="true"] {
       background: var(--t3dq-hover);
     }
+
+    [data-t3-dsh-bar-pad="1"] {
+      margin-bottom: 24px !important;
+    }
+
+    /* DSH-exact Composer Footer Telemetry Bar (turns / tok/s / tokens / cache / cost / context ring) */
+    .t3lt-bar {
+      position: fixed;
+      z-index: 2147482000;
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 16px;
+      padding: 2px 4px;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans JP", sans-serif;
+      font-size: 12px;
+      line-height: 18px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      text-decoration: none;
+      cursor: default;
+      user-select: none;
+      transition: opacity 0.14s ease;
+    }
+    .t3lt-bar[data-hidden="1"] {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+    .t3lt-bar[data-theme="light"] {
+      color: #6b7280;
+    }
+    .t3lt-bar[data-theme="dark"] {
+      color: #8b949e;
+    }
+    .t3lt-bar[href] {
+      cursor: pointer;
+    }
+    .t3lt-bar[href]:hover {
+      opacity: 0.95;
+    }
+    .t3lt-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .t3lt-strong {
+      font-weight: 500;
+      color: inherit;
+    }
+    .t3lt-sep { opacity: 0.55; margin: 0 2px; }
+    .t3lt-ico { width: 14px; height: 14px; opacity: 0.78; flex-shrink: 0; }
+    .t3lt-ring { width: 14px; height: 14px; flex-shrink: 0; transform: rotate(-90deg); }
+    .t3lt-live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #38bdf8;
+      display: inline-block;
+      animation: t3lt-pulse 1.1s ease-in-out infinite;
+    }
+    @keyframes t3lt-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .t3lt-ctx-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      margin: -2px -4px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      transition: background-color 0.14s ease;
+    }
+    .t3lt-bar[data-theme="light"] .t3lt-ctx-btn:hover,
+    .t3lt-bar[data-theme="light"] .t3lt-ctx-btn[data-open="1"] {
+      background: rgba(0, 0, 0, 0.06);
+    }
+    .t3lt-bar[data-theme="dark"] .t3lt-ctx-btn:hover,
+    .t3lt-bar[data-theme="dark"] .t3lt-ctx-btn[data-open="1"] {
+      background: rgba(255, 255, 255, 0.09);
+    }
+    /* DSH-style Context Breakdown Popover Card */
+    .t3lt-pop {
+      position: fixed;
+      z-index: 2147483100;
+      width: 288px;
+      box-sizing: border-box;
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans JP", sans-serif;
+      font-size: 13px;
+      line-height: 18px;
+      font-variant-numeric: tabular-nums;
+      pointer-events: auto;
+      user-select: none;
+      display: none;
+    }
+    .t3lt-pop[data-theme="light"] {
+      background: rgba(255, 255, 255, 0.98);
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05);
+      color: #111827;
+      --pop-muted: #6b7280;
+      --pop-track: #eceef2;
+      --pop-div: rgba(0, 0, 0, 0.06);
+    }
+    .t3lt-pop[data-theme="dark"] {
+      background: rgba(24, 26, 31, 0.98);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+      color: #f3f4f6;
+      --pop-muted: #9ca3af;
+      --pop-track: rgba(255, 255, 255, 0.10);
+      --pop-div: rgba(255, 255, 255, 0.08);
+    }
+    .t3lt-pop-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .t3lt-pop-pct { font-weight: 600; font-size: 13.5px; }
+    .t3lt-pop-sub { color: var(--pop-muted); font-size: 12.5px; margin-left: 4px; }
+    .t3lt-pop-cap { font-weight: 600; font-size: 13px; }
+    .t3lt-pop-track {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--pop-track);
+      display: flex;
+      gap: 2px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .t3lt-pop-seg {
+      height: 100%;
+      border-radius: 999px;
+      min-width: 3px;
+    }
+    .t3lt-pop-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .t3lt-pop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .t3lt-pop-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--pop-muted);
+    }
+    .t3lt-pop-sw {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .t3lt-pop-val { font-weight: 500; }
+    .t3lt-pop-foot {
+      margin-top: 11px;
+      padding-top: 9px;
+      border-top: 1px solid var(--pop-div);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--pop-muted);
+    }
+    .t3lt-pop-foot a {
+      color: #60a5fa;
+      text-decoration: none;
+    }
+    .t3lt-pop-foot a:hover { text-decoration: underline; }
     .t3dq-sev-ok { color: var(--t3dq-ok); }
     .t3dq-sev-warn { color: var(--t3dq-warn); }
     .t3dq-sev-exhausted { color: var(--t3dq-err); }
@@ -430,6 +618,15 @@
       return { provider: "opencode-go", subPool: null };
     }
 
+    // 1b. Gemini Web bridge (Pi harness: gemini-web-local/gemini-*-task)
+    if (
+      combined.includes("gemini-web") ||
+      combined.includes("gemini web") ||
+      /\bgemini[-\s](?:auto|default|carbon|helium|neon)(?:[-\s]?task)?\b/.test(combined)
+    ) {
+      return { provider: "gemini-web", subPool: null };
+    }
+
     // 2. Antigravity models & provider
     if (
       combined.includes("antigravity") ||
@@ -672,6 +869,7 @@
 
     if (!btn) {
       triggerBtn.setAttribute("data-hidden", "1");
+      if (typeof localBar !== "undefined") localBar.setAttribute("data-hidden", "1");
       if (isOpen) {
         isOpen = false;
         triggerBtn.setAttribute("aria-expanded", "false");
@@ -721,6 +919,7 @@
     triggerBtn.style.left = `${left}px`;
     triggerBtn.style.top = `${top}px`;
     triggerBtn.setAttribute("data-hidden", "0");
+    positionLocalBar(btn);
 
     if (isOpen) positionPanel();
   }
@@ -798,6 +997,285 @@
     });
   }
 
+  let localTelem = null;
+  let ctxPopOpen = false;
+  let ctxHoverTimer = null;
+  const localBar = document.createElement("div");
+  localBar.className = "t3lt-bar";
+  localBar.setAttribute("data-hidden", "1");
+
+  const ctxPop = document.createElement("div");
+  ctxPop.className = "t3lt-pop";
+
+  function renderCtxPopover(a, theme) {
+    if (!ctxPop.isConnected && document.body) document.body.appendChild(ctxPop);
+    if (!a || a.ctx_pct == null) { ctxPop.style.display = "none"; return; }
+    ctxPop.setAttribute("data-theme", theme);
+    const pct = Math.max(0, Math.min(100, a.ctx_pct));
+    const maxTok = a.ctx_max || 131072;
+    const usedTok = a.ctx_used || 0;
+    const bd = a.ctx_breakdown || {
+      system: Math.min(2000, Math.round(usedTok * 0.1)),
+      tools: Math.min(12000, Math.round(usedTok * 0.2)),
+      messages: Math.max(0, usedTok - Math.min(2000, Math.round(usedTok * 0.1)) - Math.min(12000, Math.round(usedTok * 0.2))),
+    };
+    const wSys = maxTok > 0 ? Math.max(0, (bd.system / maxTok) * 100) : 0;
+    const wTool = maxTok > 0 ? Math.max(0, (bd.tools / maxTok) * 100) : 0;
+    const wMsg = maxTok > 0 ? Math.max(0, (bd.messages / maxTok) * 100) : 0;
+
+    const foot = a.panel_url
+      ? `<div class="t3lt-pop-foot"><span>VRAM ${a.vram_used_gb ?? "—"} / ${a.vram_total_gb ?? 16} GB</span><a href="${a.panel_url}" target="_blank" rel="noopener noreferrer">AI Panel ↗</a></div>`
+      : `<div class="t3lt-pop-foot"><span>${a.label}</span><span>${a.provider || "cloud"}</span></div>`;
+
+    ctxPop.innerHTML =
+      `<div class="t3lt-pop-head">` +
+        `<div><span class="t3lt-pop-pct">${Math.round(pct)}%</span><span class="t3lt-pop-sub">of context used</span></div>` +
+        `<div class="t3lt-pop-cap">~${fmtTokShort(usedTok)} / ${fmtTokShort(maxTok)}</div>` +
+      `</div>` +
+      `<div class="t3lt-pop-track">` +
+        (wSys > 0 ? `<div class="t3lt-pop-seg" style="width:${wSys.toFixed(2)}%;background:#9ca3af"></div>` : "") +
+        (wTool > 0 ? `<div class="t3lt-pop-seg" style="width:${wTool.toFixed(2)}%;background:#a78bfa"></div>` : "") +
+        (wMsg > 0 ? `<div class="t3lt-pop-seg" style="width:${wMsg.toFixed(2)}%;background:#3b82f6"></div>` : "") +
+      `</div>` +
+      `<div class="t3lt-pop-rows">` +
+        `<div class="t3lt-pop-row"><span class="t3lt-pop-lbl"><span class="t3lt-pop-sw" style="background:#9ca3af"></span>System prompt</span><span class="t3lt-pop-val">~${fmtTokShort(bd.system)}</span></div>` +
+        `<div class="t3lt-pop-row"><span class="t3lt-pop-lbl"><span class="t3lt-pop-sw" style="background:#a78bfa"></span>Tool definitions</span><span class="t3lt-pop-val">~${fmtTokShort(bd.tools)}</span></div>` +
+        `<div class="t3lt-pop-row"><span class="t3lt-pop-lbl"><span class="t3lt-pop-sw" style="background:#3b82f6"></span>Messages</span><span class="t3lt-pop-val">~${fmtTokShort(bd.messages)}</span></div>` +
+      `</div>` +
+      foot;
+  }
+
+  function positionCtxPopover() {
+    const btn = localBar.querySelector(".t3lt-ctx-btn");
+    if (!ctxPopOpen || !btn) { ctxPop.style.display = "none"; return; }
+    const a = resolveTelemetryItem(currentAnchor);
+    if (!a || a.ctx_pct == null) { ctxPop.style.display = "none"; return; }
+    const theme = localBar.getAttribute("data-theme") || "dark";
+    renderCtxPopover(a, theme);
+    ctxPop.style.display = "block";
+    const br = btn.getBoundingClientRect();
+    const pw = ctxPop.offsetWidth || 288;
+    const ph = ctxPop.offsetHeight || 168;
+    const vw = window.innerWidth;
+    const left = Math.round(Math.max(12, Math.min(vw - pw - 12, br.left)));
+    const top = Math.round(Math.max(12, br.top - ph - 10));
+    ctxPop.style.left = `${left}px`;
+    ctxPop.style.top = `${top}px`;
+  }
+
+  localBar.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest(".t3lt-ctx-btn") : null;
+    if (!btn) return;
+    ev.stopPropagation();
+    ctxPopOpen = !ctxPopOpen;
+    btn.setAttribute("data-open", ctxPopOpen ? "1" : "0");
+    positionCtxPopover();
+  });
+  localBar.addEventListener("pointerenter", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest(".t3lt-ctx-btn") : null;
+    if (!btn) return;
+    clearTimeout(ctxHoverTimer);
+    ctxPopOpen = true;
+    btn.setAttribute("data-open", "1");
+    positionCtxPopover();
+  }, true);
+  localBar.addEventListener("pointerleave", () => {
+    ctxHoverTimer = setTimeout(() => {
+      if (!ctxPop.matches(":hover")) {
+        ctxPopOpen = false;
+        ctxPop.style.display = "none";
+        const btn = localBar.querySelector(".t3lt-ctx-btn");
+        if (btn) btn.setAttribute("data-open", "0");
+      }
+    }, 180);
+  });
+  ctxPop.addEventListener("pointerenter", () => clearTimeout(ctxHoverTimer));
+  ctxPop.addEventListener("pointerleave", () => {
+    ctxHoverTimer = setTimeout(() => {
+      ctxPopOpen = false;
+      ctxPop.style.display = "none";
+      const btn = localBar.querySelector(".t3lt-ctx-btn");
+      if (btn) btn.setAttribute("data-open", "0");
+    }, 160);
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!ctxPopOpen) return;
+    const t = ev.target;
+    if (t instanceof Node && (localBar.contains(t) || ctxPop.contains(t))) return;
+    ctxPopOpen = false;
+    ctxPop.style.display = "none";
+    const btn = localBar.querySelector(".t3lt-ctx-btn");
+    if (btn) btn.setAttribute("data-open", "0");
+  }, true);
+
+  function fmtTokShort(n) {
+    if (n == null || !Number.isFinite(n)) return "—";
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(n >= 100_000 ? 0 : 1) + "K";
+    return String(Math.round(n));
+  }
+
+  function getCurrentThreadId() {
+    const m = window.location.href.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    return m ? m[0].toLowerCase() : null;
+  }
+
+  function pickerMatchesItem(pickerText, item) {
+    if (!pickerText || !item) return true;
+    const p = pickerText.toLowerCase();
+    const m = ((item.model || "") + " " + (item.label || "") + " " + (item.provider || "")).toLowerCase();
+    if (p.includes("muse") || p.includes("glimmer")) return m.includes("muse");
+    if (p.includes("qwen4") || p.includes("strata")) return m.includes("qwen4") || m.includes("strata");
+    if (p.includes("neon")) return m.includes("neon");
+    if (p.includes("carbon")) return m.includes("carbon");
+    if (p.includes("helium")) return m.includes("helium");
+    if (p.includes("hydrogen")) return m.includes("hydrogen");
+    if (p.includes("claude")) return m.includes("claude");
+    if (p.includes("gpt") || p.includes("codex") || p.includes("sol") || p.includes("astra") || p.includes("terra")) {
+      return m.includes("gpt") || m.includes("codex") || m.includes("sol") || m.includes("astra") || m.includes("terra");
+    }
+    return true;
+  }
+
+  function resolveTelemetryItem(anchorBtn) {
+    if (!localTelem) return null;
+    const pickerText = anchorBtn ? (anchorBtn.textContent || "").trim() : "";
+    const pLow = pickerText.toLowerCase();
+    const isLocalPicker = pLow.includes("muse") || pLow.includes("glimmer") || pLow.includes("qwen4") || pLow.includes("strata");
+
+    const tid = getCurrentThreadId();
+    const threads = localTelem.threads || {};
+    if (tid && threads[tid] && pickerMatchesItem(pickerText, threads[tid])) {
+      return threads[tid];
+    }
+    // If picker explicitly selects a local model, prefer live local telemetry
+    if (isLocalPicker && localTelem.active && pickerMatchesItem(pickerText, localTelem.active)) {
+      return localTelem.active;
+    }
+    // Match the most recent thread using the same model family as the composer picker
+    for (const item of Object.values(threads)) {
+      if (pickerMatchesItem(pickerText, item)) {
+        return item;
+      }
+    }
+    return isLocalPicker ? (localTelem.active || null) : null;
+  }
+
+  function renderLocalBar(anchorBtn) {
+    const a = resolveTelemetryItem(anchorBtn || currentAnchor);
+    if (!a) {
+      localBar.setAttribute("data-hidden", "1");
+      return;
+    }
+    const theme = document.documentElement.classList.contains("dark") || getComputedStyle(document.body).backgroundColor.match(/rgba?\((\d+)/)?.[1] < 128 ? "dark" : "light";
+    localBar.setAttribute("data-theme", theme);
+    if (a.panel_url) {
+      localBar.href = a.panel_url;
+      localBar.style.cursor = "pointer";
+      localBar.title = "クリックで Windows AI Control Panel を開く";
+    } else {
+      localBar.removeAttribute("href");
+      localBar.style.cursor = "default";
+      localBar.title = `${a.label} (${a.provider || "cloud"})`;
+    }
+
+    const decStr = a.decode_tps != null ? a.decode_tps.toFixed(1) : "—";
+    const preStr = a.prefill_tps != null ? Math.round(a.prefill_tps) : null;
+    const cacheStr = a.cache_hit_pct != null ? `${Math.round(a.cache_hit_pct)}%` : null;
+    const turnsStr = a.turns != null ? `${a.turns} turns` : a.label;
+    const dispTok = fmtTokShort(a.total_tokens != null ? a.total_tokens : a.ctx_used);
+    const hasCtxPct = a.ctx_pct != null;
+    const pct = hasCtxPct ? Math.max(0, Math.min(100, a.ctx_pct)) : 0;
+    const pctStr = hasCtxPct ? `${Math.round(pct)}%` : "";
+    const ringColor = pct >= 90 ? "#ef4444" : pct >= 70 ? "#f59e0b" : "currentColor";
+    const r = 5.0, c = 2 * Math.PI * r;
+    const dash = ((pct / 100) * c).toFixed(2);
+
+    const speedTxt = preStr != null
+      ? `${turnsStr}<span class="t3lt-sep">·</span>Dec ${decStr} / Pre ${preStr} tok/s`
+      : `${turnsStr}<span class="t3lt-sep">·</span>${decStr} tok/s`;
+
+    const tokTxt = cacheStr != null
+      ? `${dispTok} tok<span class="t3lt-sep">·</span>Cache hit ${cacheStr}`
+      : `${dispTok} tok`;
+
+    const ringPart = hasCtxPct
+      ? `<button type="button" class="t3lt-ctx-btn" data-open="${ctxPopOpen ? "1" : "0"}">` +
+          `<svg class="t3lt-ring" viewBox="0 0 14 14"><circle cx="7" cy="7" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.8"/><circle cx="7" cy="7" r="${r}" fill="none" stroke="${ringColor}" stroke-width="1.8" stroke-dasharray="${dash} ${c.toFixed(2)}" stroke-linecap="round"/></svg>` +
+          `<span>${pctStr}</span>` +
+        `</button>`
+      : "";
+
+    localBar.innerHTML =
+      `<span class="t3lt-item" title="${a.label}${a.is_live ? " (推論中)" : ""}">` +
+        (a.is_live ? `<span class="t3lt-live-dot"></span>` : `<svg class="t3lt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`) +
+        `<span>${speedTxt}</span>` +
+      `</span>` +
+      `<span class="t3lt-item" title="トークン統計">` +
+        `<svg class="t3lt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>` +
+        `<span>${tokTxt}</span>` +
+      `</span>` +
+      `<span class="t3lt-item" title="${a.local_id ? "ローカル実行" : "サブスクリプション枠"}">` +
+        `<svg class="t3lt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 7l3 5 3-5M9 13h6M9 16h6M12 12v6"/></svg>` +
+        `<span>0.00¥</span>` +
+      `</span>` +
+      ringPart;
+  }
+
+  let paddedComposer = null;
+  function positionLocalBar(anchorBtn) {
+    if (!localBar.isConnected && document.body) document.body.appendChild(localBar);
+    const a = resolveTelemetryItem(anchorBtn);
+    if (!a || !anchorBtn) {
+      localBar.setAttribute("data-hidden", "1");
+      if (paddedComposer) { paddedComposer.removeAttribute("data-t3-dsh-bar-pad"); paddedComposer = null; }
+      return;
+    }
+    renderLocalBar(anchorBtn);
+    let box = anchorBtn.closest("form") || anchorBtn.closest("[data-composer]") || anchorBtn.parentElement;
+    let cur = anchorBtn.parentElement;
+    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+      const cr = cur.getBoundingClientRect();
+      if (cr.width >= 320 && cr.height >= 48 && cr.height <= 320) box = cur;
+      cur = cur.parentElement;
+    }
+    if (box && paddedComposer !== box) {
+      if (paddedComposer) paddedComposer.removeAttribute("data-t3-dsh-bar-pad");
+      box.setAttribute("data-t3-dsh-bar-pad", "1");
+      paddedComposer = box;
+    }
+    const br = (box || anchorBtn).getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (br.width < 120 || br.bottom < 0 || br.top > vh) {
+      localBar.setAttribute("data-hidden", "1");
+      return;
+    }
+    localBar.setAttribute("data-hidden", "0");
+    const bw = localBar.offsetWidth || 420;
+    const bh = localBar.offsetHeight || 20;
+    const left = Math.round(Math.max(8, Math.min(vw - bw - 8, br.left + (br.width - bw) / 2)));
+    const top = Math.min(vh - bh - 3, Math.round(br.bottom + 4));
+    localBar.style.left = `${left}px`;
+    localBar.style.top = `${top}px`;
+  }
+
+  async function fetchLocalTelemetry() {
+    if (document.hidden) return;
+    try {
+      const res = await fetch(`${LOCAL_TELEM_URL}?_=${Date.now()}`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object") {
+        localTelem = data;
+        renderLocalBar();
+        positionLocalBar(currentAnchor);
+      }
+    } catch {}
+  }
+
   const mo = new MutationObserver(scheduleSync);
   const startBoot = () => {
     ensureMounted();
@@ -815,10 +1293,14 @@
     }
     scheduleSync();
     void fetchSnapshot();
+    void fetchLocalTelemetry();
     setInterval(() => {
       void fetchSnapshot();
       scheduleSync();
     }, POLL_MS);
+    setInterval(() => {
+      void fetchLocalTelemetry();
+    }, LOCAL_POLL_MS);
   };
 
   if (document.readyState === "loading") {
