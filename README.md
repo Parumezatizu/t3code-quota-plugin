@@ -7,7 +7,7 @@ DSH (`@laoyuehanni/dsh-token-usage`) スタイルのサブスクリプション�
 ## 主な特徴 (Features)
 
 - **DSH準拠のコンポーザー残量リング (`28x28px`)**: チャット入力欄のモデル選択チップ左隣に残量リングを常駐表示（残量 `>60%` 緑 / `20-60%` 黄 / `<20%` 赤）。
-- **DSH準拠のコンポーザー下テレメトリバー＋コンテキスト内訳カード（クラウド＆ローカル両対応）**: チャット入力欄直下に枠なし 1 行フッターで **`turns · Decode / Prefill tok/s · トークン数 · Cache hit % · 0.00¥ · コンテキスト占有率リング`** を表示。開いているスレッド／選択モデルに自動追従し、右端の `XX%` にホバー／クリックすると **System prompt / Tool definitions / Messages の 3 色セグメント内訳ポップオーバー** が開きます。
+- **DSH準拠のコンポーザー下テレメトリバー＋コンテキスト内訳カード（クラウド＆ローカル両対応）**: チャット入力欄直下に枠なし 1 行フッターで **`turns · Decode / Prefill tok/s · トークン数 · Cache hit % · コンテキスト占有率リング`** を表示。開いているスレッド／選択モデルに自動追従し、右端の `XX%` にホバー／クリックすると **System prompt / Tool definitions / Messages の 3 色セグメント内訳ポップオーバー** が開きます。
 - **モデル自動追従＋ワンタップ切替**: 選択中のモデル（OpenCode Go系 / Codex系 / AntigravityのGemini枠・Claude&GPT枠）にリング表示が自動追従。ポップアップ下部のピル（`opencode-go` / `codex` / `antigravity` / `all`）からスマホでもワンタップで全サブスクの残量を一覧・切り替え可能。
 - **スマホ / Tailscale 完全対応（同一オリジン配信）**: バックグラウンドデーモン (`t3-quota-bridge.service`) がトークンやメールアドレスを一切含まない表示専用JSON (`t3-quota-snapshot.json`) を T3 Code の `client/` 直下へ原子的に書き出すため、追加ポート開放やCORS設定なしで5G/Tailscale越しのiPhone・Androidブラウザからそのまま動作。
 - **React非干渉の `body` ポータル設計**: T3 Code本体のReact Fiberツリー（`#root` 内）へ異物DOMノードを挿入せず、`document.body` ポータル＋`visualViewport` クランプ＋モーダル/ドロワー重なり自動検知 (`elementFromPoint`) によりモバイル表示崩れやReact再描画エラーを防止。

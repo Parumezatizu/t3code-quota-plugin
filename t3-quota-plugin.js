@@ -1215,10 +1215,6 @@
         `<svg class="t3lt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>` +
         `<span>${tokTxt}</span>` +
       `</span>` +
-      `<span class="t3lt-item" title="${a.local_id ? "ローカル実行" : "サブスクリプション枠"}">` +
-        `<svg class="t3lt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 7l3 5 3-5M9 13h6M9 16h6M12 12v6"/></svg>` +
-        `<span>0.00¥</span>` +
-      `</span>` +
       ringPart;
   }
 
