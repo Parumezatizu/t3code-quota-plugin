@@ -1023,9 +1023,12 @@
     const wTool = maxTok > 0 ? Math.max(0, (bd.tools / maxTok) * 100) : 0;
     const wMsg = maxTok > 0 ? Math.max(0, (bd.messages / maxTok) * 100) : 0;
 
+    const vramText = a.vram_total_gb != null
+      ? `VRAM ${a.vram_used_gb ?? "—"} / ${a.vram_total_gb} GB`
+      : (a.vram_used_gb != null ? `VRAM ${a.vram_used_gb} GB` : escapeHtml(a.label || "local"));
     const foot = a.panel_url
-      ? `<div class="t3lt-pop-foot"><span>VRAM ${a.vram_used_gb ?? "—"} / ${a.vram_total_gb ?? 16} GB</span><a href="${a.panel_url}" target="_blank" rel="noopener noreferrer">AI Panel ↗</a></div>`
-      : `<div class="t3lt-pop-foot"><span>${a.label}</span><span>${a.provider || "cloud"}</span></div>`;
+      ? `<div class="t3lt-pop-foot"><span>${vramText}</span><a href="${escapeHtml(a.panel_url)}" target="_blank" rel="noopener noreferrer">AI Panel ↗</a></div>`
+      : `<div class="t3lt-pop-foot"><span>${escapeHtml(a.label)}</span><span>${escapeHtml(a.provider || "cloud")}</span></div>`;
 
     ctxPop.innerHTML =
       `<div class="t3lt-pop-head">` +
@@ -1124,8 +1127,12 @@
     if (!pickerText || !item) return true;
     const p = pickerText.toLowerCase();
     const m = ((item.model || "") + " " + (item.label || "") + " " + (item.provider || "")).toLowerCase();
-    if (p.includes("muse") || p.includes("glimmer")) return m.includes("muse");
-    if (p.includes("qwen4") || p.includes("strata")) return m.includes("qwen4") || m.includes("strata");
+    if (Array.isArray(item.match_tokens) && item.match_tokens.some((tok) => tok && p.includes(String(tok).toLowerCase()))) {
+      return true;
+    }
+    if (item.local_id && p.includes(String(item.local_id).toLowerCase())) {
+      return true;
+    }
     if (p.includes("neon")) return m.includes("neon");
     if (p.includes("carbon")) return m.includes("carbon");
     if (p.includes("helium")) return m.includes("helium");
@@ -1134,23 +1141,41 @@
     if (p.includes("gpt") || p.includes("codex") || p.includes("sol") || p.includes("astra") || p.includes("terra")) {
       return m.includes("gpt") || m.includes("codex") || m.includes("sol") || m.includes("astra") || m.includes("terra");
     }
+    if (item.label && p.includes(String(item.label).toLowerCase())) {
+      return true;
+    }
     return true;
+  }
+
+  function pickerMatchesLocalActive(pickerText, active) {
+    if (!pickerText || !active) return false;
+    const p = pickerText.toLowerCase();
+    if (Array.isArray(active.match_tokens) && active.match_tokens.some((tok) => tok && p.includes(String(tok).toLowerCase()))) {
+      return true;
+    }
+    if (active.id && p.includes(String(active.id).toLowerCase())) {
+      return true;
+    }
+    if (active.label && p.includes(String(active.label).toLowerCase())) {
+      return true;
+    }
+    return false;
   }
 
   function resolveTelemetryItem(anchorBtn) {
     if (!localTelem) return null;
     const pickerText = anchorBtn ? (anchorBtn.textContent || "").trim() : "";
-    const pLow = pickerText.toLowerCase();
-    const isLocalPicker = pLow.includes("muse") || pLow.includes("glimmer") || pLow.includes("qwen4") || pLow.includes("strata");
+    const active = localTelem.active || null;
+    const isLocalPicker = pickerMatchesLocalActive(pickerText, active);
 
     const tid = getCurrentThreadId();
     const threads = localTelem.threads || {};
     if (tid && threads[tid] && pickerMatchesItem(pickerText, threads[tid])) {
       return threads[tid];
     }
-    // If picker explicitly selects a local model, prefer live local telemetry
-    if (isLocalPicker && localTelem.active && pickerMatchesItem(pickerText, localTelem.active)) {
-      return localTelem.active;
+    // If picker explicitly selects the active local model, prefer live local telemetry
+    if (isLocalPicker && active) {
+      return active;
     }
     // Match the most recent thread using the same model family as the composer picker
     for (const item of Object.values(threads)) {
@@ -1158,7 +1183,7 @@
         return item;
       }
     }
-    return isLocalPicker ? (localTelem.active || null) : null;
+    return isLocalPicker ? active : null;
   }
 
   function renderLocalBar(anchorBtn) {
@@ -1172,7 +1197,7 @@
     if (a.panel_url) {
       localBar.href = a.panel_url;
       localBar.style.cursor = "pointer";
-      localBar.title = "クリックで Windows AI Control Panel を開く";
+      localBar.title = "Open local AI panel";
     } else {
       localBar.removeAttribute("href");
       localBar.style.cursor = "default";
